@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Customer Manager</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    body { font-family: system-ui, Arial, sans-serif; margin: 2rem; }
+    label { display:block; margin:.5rem 0 .25rem; }
+    input { width: 320px; max-width: 100%; padding:.5rem; }
+    button { padding:.55rem .9rem; border:1px solid #ccc; background:#fff; border-radius:8px; cursor:pointer; }
+    .row { display:flex; gap:.5rem; flex-wrap:wrap; margin-top:.75rem; }
+    hr { margin:1.25rem 0; }
+    table { border-collapse: collapse; width: 100%; max-width: 1000px; margin-top:1rem; }
+    th, td { border-bottom: 1px solid #eee; text-align:left; padding:.5rem; }
+    .muted { color:#666; font-size:.9rem; }
+    .danger { border-color:#e88; }
+    .primary { border-color:#2f7; }
+    #status { margin-top:.5rem; min-height:1.2em; }
+    .toolbar { display:flex; gap:.5rem; flex-wrap:wrap; align-items:center; }
+    .toolbar input[type="search"] { width: 260px; padding:.5rem; }
+    .pager { display:flex; gap:.5rem; align-items:center; }
+  </style>
+</head>
+<body>
+  <h1>Customer Manager</h1>
+
+  <!-- Form -->
+  <form id="form" autocomplete="on">
+    <input type="hidden" id="id" />
+    <label for="name">Name</label>
+    <input id="name" required />
+    <label for="phone">Phone</label>
+    <input id="phone" type="tel" pattern="[0-9()+\\-.\\s]{6,}" required />
+    <label for="email">Email</label>
+    <input id="email" type="email" required />
+    <div class="row">
+      <button type="submit" class="primary" id="saveBtn">Save</button>
+      <button type="button" id="resetBtn">Reset</button>
+      <button type="button" id="deleteSelected" class="danger">Delete Selected</button>
+    </div>
+    <div id="status"></div>
+  </form>
+
+  <hr />
+
+  <!-- Tools -->
+  <div class="toolbar">
+    <input type="search" id="q" placeholder="Search name / phone / email…" />
+    <button type="button" id="exportCsv">Export CSV</button>
+    <button type="button" id="exportJson">Export JSON</button>
+    <label class="muted">Import JSON:
+      <input type="file" id="importFile" accept="application/json" />
+    </label>
+    <select id="importMode" title="Import mode">
+      <option value="append">Append</option>
+      <option value="replace">Replace</option>
+    </select>
+  </div>
+
+  <!-- Table -->
+  <table>
+    <thead>
+      <tr>
+        <th style="width:6%">ID</th>
+        <th style="width:24%">Name</th>
+        <th style="width:22%">Phone</th>
+        <th style="width:28%">Email</th>
+        <th style="width:14%">Updated</th>
+        <th style="width:6%">Actions</th>
+      </tr>
+    </thead>
+    <tbody id="rows"><tr><td colspan="6">No customers yet.</td></tr></tbody>
+  </table>
+
+  <!-- Pagination -->
+  <div class="pager">
+    <button id="prev">Prev</button>
+    <span class="muted" id="pageInfo">Page 1</span>
+    <button id="next">Next</button>
+    <label class="muted">/ page size
+      <select id="limit">
+        <option>5</option><option selected>10</option><option>20</option><option>50</option>
+      </select>
+    </label>
+  </div>
+
+<script>
+const API = "/api/customers";
+const idEl = document.getElementById("id");
+const nameEl = document.getElementById("name");
+const phoneEl = document.getElementById("phone");
+const emailEl = document.getElementById("email");
+const statusEl = document.getElementById("status");
+const rows = document.getElementById("rows");
+const qEl = document.getElementById("q");
+const pageInfo = document.getElementById("pageInfo");
+const prevBtn = document.getElementById("prev");
+const nextBtn = document.getElementById("next");
+const limitEl = document.getElementById("limit");
+
+let state = { page: 1, limit: parseInt(limitEl.value, 10), q: "" };
+
+function setStatus(msg, ok=true){ statusEl.textContent = msg; statusEl.style.color = ok ? "#0a7" : "#b00"; }
+function e(s){ return String(s).replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll('"',"&quot;").replaceAll("'","&#039;"); }
+const fmt = t => t ? new Date(t).toLocaleString() : "";
+
+async function list() {
+  const url = new URL(location.origin + API);
+  if (state.q) url.searchParams.set("q", state.q);
+  url.searchParams.set("page", state.page);
+  url.searchParams.set("limit", state.limit);
+  const r = await fetch(url);
+  if (!r.ok) throw new Error("List failed");
+  return r.json(); // { items, total, page, limit }
+}
+
+async function render() {
+  const data = await list();
+  rows.innerHTML = "";
+  const items = data.items || [];
+  if (!items.length) {
+    rows.innerHTML = `<tr><td colspan="6">No customers${state.q ? " for this search" : ""}.</td></tr>`;
+  } else {
+    for (const c of items) {
+      const tr = document.createElement("tr");
+      tr.innerHTML = `
+        <td>${c.id}</td>
+        <td>${e(c.name || "")}</td>
+        <td>${e(c.phone || "")}</td>
+        <td>${e(c.email || "")}</td>
+        <td class="muted">${e(fmt(c.updated_at || c.created_at))}</td>
+        <td></td>
+      `;
+      // click row -> load into form for edit
+      tr.addEventListener("click", (ev)=>{
+        if (ev.target.closest("button")) return;
+        idEl.value = c.id;
+        nameEl.value = c.name || "";
+        phoneEl.value = c.phone || "";
+        emailEl.value = c.email || "";
+        setStatus("Loaded into form for editing.");
+      });
+      // per-row delete
+      const actions = tr.lastElementChild;
+      const del = document.createElement("button");
+      del.className = "danger";
+      del.textContent = "Delete";
+      del.addEventListener("click", async (ev)=>{
+        ev.stopPropagation();
+        if (!confirm(`Delete "${c.name}"?`)) return;
+        const res = await fetch(`${API}/${c.id}`, { method: "DELETE" });
+        if (!res.ok) return setStatus("Delete failed", false);
+        setStatus(`"${c.name}" deleted.`);
+        await render();
+      });
+      actions.appendChild(del);
+      rows.appendChild(tr);
+    }
+  }
+  // pagination UI
+  const totalPages = Math.max(1, Math.ceil((data.total||0) / (data.limit||state.limit)));
+  state.page = Math.min(state.page, totalPages);
+  pageInfo.textContent = `Page ${state.page} of ${totalPages} • ${data.total||0} total`;
+  prevBtn.disabled = state.page <= 1;
+  nextBtn.disabled = state.page >= totalPages;
+}
+
+document.getElementById("form").addEventListener("submit", async (e)=>{
+  e.preventDefault();
+  if (!nameEl.reportValidity() || !phoneEl.reportValidity() || !emailEl.reportValidity()) return;
+  const payload = { name: nameEl.value.trim(), phone: phoneEl.value.trim(), email: emailEl.value.trim() };
+  try {
+    let r;
+    if (idEl.value) {
+      r = await fetch(`${API}/${idEl.value}`, { method: "PUT", headers:{ "Content-Type":"application/json" }, body: JSON.stringify(payload) });
+    } else {
+      r = await fetch(API, { method: "POST", headers:{ "Content-Type":"application/json" }, body: JSON.stringify(payload) });
+    }
+    if (!r.ok) {
+      const { error } = await r.json().catch(()=>({ error:"Save failed" }));
+      return setStatus(error, false);
+    }
+    setStatus(idEl.value ? "Updated." : "Created.");
+    idEl.value = "";
+    (document.getElementById("form")).reset();
+    await render();
+  } catch { setStatus("Could not reach server.", false); }
+});
+
+document.getElementById("resetBtn").onclick = ()=>{ idEl.value=""; document.getElementById("form").reset(); setStatus(""); };
+document.getElementById("deleteSelected").onclick = async ()=>{
+  if (!idEl.value) return setStatus("No record selected.", false);
+  if (!confirm("Delete selected record?")) return;
+  const res = await fetch(`${API}/${idEl.value}`, { method: "DELETE" });
+  if (!res.ok) return setStatus("Delete failed.", false);
+  idEl.value = ""; setStatus("Deleted."); await render();
+};
+
+qEl.addEventListener("input", async ()=>{ state.q = qEl.value.trim(); state.page = 1; await render(); });
+prevBtn.addEventListener("click", async ()=>{ if (state.page>1){ state.page--; await render(); }});
+nextBtn.addEventListener("click", async ()=>{ state.page++; await render(); });
+limitEl.addEventListener("change", async ()=>{ state.limit = parseInt(limitEl.value,10); state.page = 1; await render(); });
+
+document.getElementById("exportCsv").onclick = ()=>{ location.href = "/api/customers/export.csv"; };
+document.getElementById("exportJson").onclick = ()=>{ location.href = "/api/customers/export.json"; };
+
+document.getElementById("importFile").addEventListener("change", async (ev)=>{
+  const file = ev.target.files[0];
+  if (!file) return;
+  try {
+    const text = await file.text();
+    const data = JSON.parse(text);
+    const mode = document.getElementById("importMode").value;
+    const r = await fetch(`/api/customers/import?mode=${encodeURIComponent(mode)}`, {
+      method:"POST", headers:{ "Content-Type":"application/json" }, body: JSON.stringify(data)
+    });
+    if (!r.ok) return setStatus("Import failed.", false);
+    setStatus("Import complete.");
+    await render();
+  } catch { setStatus("Invalid JSON file.", false); }
+});
+
+render();
+</script>
+</body>
+</html>
+
+
